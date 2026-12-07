@@ -1,6 +1,8 @@
 // Master : serveur WebSocket (port 3000) + API HTTP (port 4000)
 import express from 'express'
+import { WebSocketServer } from 'ws'
 
+const WS_PORT = Number(process.env.WS_PORT || 3000)
 const HTTP_PORT = Number(process.env.HTTP_PORT || 4000)
 const SLAVE_URL = process.env.SLAVE_URL || 'http://slave:5000'
 
@@ -60,5 +62,77 @@ app.post('/submit', async (req, res) => {
 
 app.get('/', (req, res) => res.json({ status: 'running', queue: tasks.length }))
 
+// ========== WEBSOCKET ==========
+
+const wss = new WebSocketServer({ port: WS_PORT, host: '0.0.0.0' })
+
+wss.on('connection', (socket) => {
+  log.info('✅ Client WS connecté')
+  let clientType = null // 'client' ou 'slave'
+
+  socket.on('message', async (raw) => {
+    const message = raw.toString()
+    log.info(`📥 WS reçu: [${message}]`)
+
+    // Identification du client ou slave
+    if (message === 'client') {
+      log.info('✓ Client (Dude) identifié')
+      clientType = 'client'
+      return
+    }
+    if (message === 'slave') {
+      log.info('✓ Slave (Worker) identifié')
+      clientType = 'slave'
+      return
+    }
+
+    // Traiter les commandes search : "search HASH [START END]"
+    if (message.startsWith('search ')) {
+      const parts = message.split(/\s+/)
+      if (parts.length < 2) {
+        log.warn(`Format search invalide: ${message}`)
+        return
+      }
+      const hash = parts[1]
+      log.info(`🔐 Hash à chercher: ${hash}`)
+
+      const result = await processHash(hash)
+
+      let response
+      if (result) {
+        response = `found ${hash} ${result}`
+        log.info(`✅ Hash cassé: ${result}`)
+      } else {
+        response = `notfound ${hash}`
+        log.info('❌ Hash non cassé')
+      }
+
+      if (socket.readyState === socket.OPEN) {
+        log.info(`📤 Envoi WS: [${response}]`)
+        socket.send(response)
+        log.info('✓ Réponse envoyée')
+      }
+      return
+    }
+
+    if (message === 'exit') {
+      log.info('Client demande exit')
+      socket.close()
+      return
+    }
+
+    if (message === 'stop') {
+      log.info('Stop reçu (noop)')
+      return
+    }
+
+    log.warn(`Message non géré: [${message}]`)
+  })
+
+  socket.on('close', () => log.info(`❌ Connexion fermée (${clientType ?? 'inconnu'})`))
+  socket.on('error', (e) => log.error(`WS Error: ${e.message}`))
+})
+
 log.info('🚀 Démarrage Master')
+log.info(`🔌 WebSocket server sur port ${WS_PORT}`)
 app.listen(HTTP_PORT, '0.0.0.0', () => log.info(`🌐 HTTP server sur port ${HTTP_PORT}`))
