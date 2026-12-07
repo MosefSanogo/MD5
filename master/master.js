@@ -1,15 +1,26 @@
 // Master : serveur WebSocket (port 3000) + API HTTP (port 4000)
 import express from 'express'
 import { WebSocketServer } from 'ws'
+import Docker from 'dockerode'
 
 const WS_PORT = Number(process.env.WS_PORT || 3000)
 const HTTP_PORT = Number(process.env.HTTP_PORT || 4000)
 const SLAVE_URL = process.env.SLAVE_URL || 'http://slave:5000'
+const SLAVE_SERVICE = process.env.SLAVE_SERVICE || 'md5_slave'
 
 const log = {
   info: (...a) => console.log('INFO:master:', ...a),
   warn: (...a) => console.warn('WARNING:master:', ...a),
   error: (...a) => console.error('ERROR:master:', ...a)
+}
+
+// Client Docker (via /var/run/docker.sock)
+let docker = null
+try {
+  docker = new Docker({ socketPath: '/var/run/docker.sock' })
+  log.info('✅ Docker OK')
+} catch {
+  log.warn('⚠️ Docker unavailable')
 }
 
 const tasks = []
@@ -20,9 +31,30 @@ function removeTask(hash) {
   if (i !== -1) tasks.splice(i, 1)
 }
 
+async function scaleSlaves(count) {
+  if (!docker) return
+  try {
+    const service = docker.getService(SLAVE_SERVICE)
+    const info = await service.inspect()
+    const current = info.Spec?.Mode?.Replicated?.Replicas
+    if (current !== count) {
+      await service.update({
+        version: info.Version.Index,
+        ...info.Spec,
+        Mode: { Replicated: { Replicas: count } }
+      })
+      log.info(`🔄 Scaled: ${current} → ${count}`)
+    }
+  } catch (e) {
+    log.error(`Scale error: ${e.message}`)
+  }
+}
+
 async function processHash(hash) {
   log.info(`📨 Processing: ${hash}`)
   tasks.push(hash)
+
+  if (tasks.length > 2) scaleSlaves(3)
 
   try {
     log.info(`🔨 Appel slave pour: ${hash}`)
@@ -37,6 +69,8 @@ async function processHash(hash) {
 
     removeTask(hash)
     results[hash] = result
+
+    if (tasks.length === 0) scaleSlaves(1)
 
     return result
   } catch (e) {
