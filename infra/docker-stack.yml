@@ -1,0 +1,62 @@
+version: '3.8'
+
+services:
+  master:
+    image: md5-master
+    ports:
+      - "4000:4000"
+      - "3000:3000"  # WebSocket
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - swarm-network
+    deploy:
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]
+
+  slave:
+    image: md5-slave
+    networks:
+      - swarm-network
+    deploy:
+      replicas: 2
+
+  dude:
+    image: md5-dude
+    ports:
+      - "8085:8080"
+    networks:
+      - swarm-network
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    deploy:
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]
+
+  hash_checker:
+    image: servuc/hash_extractor:latest
+    privileged: true
+    networks:
+      - swarm-network
+    command: ["c"]
+    restart: on-failure
+    environment:
+      MASTER_WS: 'http://master:3000'
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - hash_output:/app/output/
+    deploy:
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]
+
+volumes:
+  hash_output:
+    driver: local
+
+networks:
+  swarm-network:
+    driver: overlay
+    attachable: true
